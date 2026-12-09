@@ -34,6 +34,7 @@ let server: {
   crossPageDraft: (value: boolean) => void;
   cosmeticDraft: (value: boolean) => void;
   qualifiedDraft: (value: string) => void;
+  hygieneDraft: (value: string | null) => void;
   qualifiedDraftSequence: (values: string[]) => void;
   refuseVerification: (value: boolean) => void;
   refuseVerificationOnce: () => void;
@@ -134,6 +135,59 @@ describe('curate', () => {
     const unchangedInputs = await mem.dream({ phase: 'curate' });
     expect(unchangedInputs.curated).toEqual([]);
     expect(server.calls()).toBe(1);
+  });
+
+  it.each([
+    // The visible status label is part of the retained bytes, not formatting.
+    ['strips its status label', (marker: string) => `${marker}\nAda Marlow lives at 111 Example Street.`],
+    [
+      'rewords it',
+      (marker: string) => `${marker}\n- **Reported by the user:** Ada Marlow resides at 111 Example Street.`,
+    ],
+    // A blank line detaches the payload from its marker in the index.
+    [
+      'detaches it from its marker',
+      (marker: string) => `${marker}\n\n- **Reported by the user:** Ada Marlow lives at 111 Example Street.`,
+    ],
+  ])('rejects a hygiene draft that %s before asking the verifier', async (_case, block) => {
+    const target = path.join(root, 'people/ada-marlow.md');
+    const marker =
+      '<!-- akno:item itm_ada v=2 supports=aaaaaaaaaaaa@bbbbbbbbbbbb@cccccccccccc@extracted level=1 kind=claim subject=unresolved source-role=user reports=0 commitment=asserted disposition=active polarity=affirmed basis=source_report -->';
+    const payload = '- **Reported by the user:** Ada Marlow lives at 111 Example Street.';
+    const before = `---\ntitle: Ada Marlow\nakno:\n  management:\n    dream: hygiene\n---\n\n# Ada Marlow\n\n## Details\n\n${marker}\n${payload}\n\nAda Marlow keeps a  brass compass.\n`;
+    fs.writeFileSync(target, before);
+    await mem.index({ structuralOnly: true });
+    server.hygieneDraft(
+      `# Ada Marlow\n\n## Details\n\n${block(marker)}\n\nAda Marlow keeps a brass compass.\n`,
+    );
+
+    const report = await mem.dream({ phase: 'curate' });
+
+    expect(report.curated[0]?.action).toBe('rejected');
+    expect(report.curated[0]?.issues).toContain(
+      'a managed memory marker or the payload line after it was rewritten or detached',
+    );
+    expect(server.calls()).toBe(1);
+    expect(fs.readFileSync(target, 'utf8')).toBe(before);
+  });
+
+  it('accepts a hygiene draft that moves a managed memory block intact', async () => {
+    const target = path.join(root, 'people/ada-marlow.md');
+    const marker =
+      '<!-- akno:item itm_ada v=2 supports=aaaaaaaaaaaa@bbbbbbbbbbbb@cccccccccccc@extracted level=1 kind=claim subject=unresolved source-role=user reports=0 commitment=asserted disposition=active polarity=affirmed basis=source_report -->';
+    const payload = '- **Reported by the user:** Ada Marlow lives at 111 Example Street.';
+    fs.writeFileSync(
+      target,
+      `---\ntitle: Ada Marlow\nakno:\n  management:\n    dream: hygiene\n---\n\n# Ada Marlow\n\n## Details\n\nAda Marlow keeps a  brass compass.\n\n${marker}\n${payload}\n`,
+    );
+    await mem.index({ structuralOnly: true });
+    server.hygieneDraft(
+      `# Ada Marlow\n\n## Details\n\n${marker}\n${payload}\n\nAda Marlow keeps a brass compass.\n`,
+    );
+
+    const report = await mem.dream({ phase: 'curate' });
+
+    expect(report.curated[0]).toMatchObject({ action: 'would-update', issues: [] });
   });
 
   it('logs a missing value with its source context', async () => {
@@ -3103,6 +3157,7 @@ async function startStub(): Promise<typeof server> {
   let crossPageDraft = false;
   let cosmeticDraft = false;
   let qualifiedDraft: string | null = null;
+  let hygieneDraft: string | null = null;
   let qualifiedDraftSequence: string[] = [];
   let refuseVerification = false;
   let verificationFailures = 0;
@@ -3240,54 +3295,56 @@ async function startStub(): Promise<typeof server> {
                       ? ['The new assertion is not supported by the supplied evidence.']
                       : [],
                   })
-              : qualifiedDraft !== null && system.includes('synthesize one canonical')
-                ? JSON.stringify({ body: qualifiedDraft, splits: [], extracts: [], temporal: false })
-                : mergeDraft && system.includes('merge two Markdown pages')
-                  ? mergeDraftResponse(user, lossyMergeDraft)
-                  : extractDraft && system.includes('synthesize one canonical')
-                    ? extractionDraftResponse(invalidExtractionHeading, invalidExtractionTarget)
-                    : splitDraft && system.includes('synthesize one canonical')
-                      ? splitDraftResponse(splitSiblingDraft)
-                      : cosmeticDraft && system.includes('synthesize one canonical')
-                        ? JSON.stringify({
-                            body: currentBody(user)
-                              .replace(/^\n(?=#)/, '')
-                              .replace('## Details', '## History and details'),
-                            splits: [],
-                            extracts: [],
-                            temporal: false,
-                          })
-                        : crossPageDraft && system.includes('synthesize one canonical')
-                          ? crossPageDraftResponse(user)
-                          : synthesisDraft && system.includes('synthesize one canonical')
-                            ? JSON.stringify({
-                                body: '# Ada Marlow\n\n## Details\n\n<!-- akno:item itm_ada v=2 supports=aaaaaaaaaaaa@bbbbbbbbbbbb@cccccccccccc@extracted level=1 kind=claim subject=unresolved source-role=user reports=0 commitment=asserted disposition=active polarity=affirmed basis=self_attested -->\nAda Marlow lives at 111 Example Street.\n\n## Interests\n\nAda Marlow maintains a brass compass collection. [[evidence/ada-interview]]\n',
-                                splits: [],
-                                extracts: [],
-                                temporal: false,
-                              })
-                            : exactDraft
+              : hygieneDraft !== null && system.includes('Markdown page hygienist')
+                ? JSON.stringify({ body: hygieneDraft })
+                : qualifiedDraft !== null && system.includes('synthesize one canonical')
+                  ? JSON.stringify({ body: qualifiedDraft, splits: [], extracts: [], temporal: false })
+                  : mergeDraft && system.includes('merge two Markdown pages')
+                    ? mergeDraftResponse(user, lossyMergeDraft)
+                    : extractDraft && system.includes('synthesize one canonical')
+                      ? extractionDraftResponse(invalidExtractionHeading, invalidExtractionTarget)
+                      : splitDraft && system.includes('synthesize one canonical')
+                        ? splitDraftResponse(splitSiblingDraft)
+                        : cosmeticDraft && system.includes('synthesize one canonical')
+                          ? JSON.stringify({
+                              body: currentBody(user)
+                                .replace(/^\n(?=#)/, '')
+                                .replace('## Details', '## History and details'),
+                              splits: [],
+                              extracts: [],
+                              temporal: false,
+                            })
+                          : crossPageDraft && system.includes('synthesize one canonical')
+                            ? crossPageDraftResponse(user)
+                            : synthesisDraft && system.includes('synthesize one canonical')
                               ? JSON.stringify({
-                                  body: currentBody(user),
+                                  body: '# Ada Marlow\n\n## Details\n\n<!-- akno:item itm_ada v=2 supports=aaaaaaaaaaaa@bbbbbbbbbbbb@cccccccccccc@extracted level=1 kind=claim subject=unresolved source-role=user reports=0 commitment=asserted disposition=active polarity=affirmed basis=self_attested -->\nAda Marlow lives at 111 Example Street.\n\n## Interests\n\nAda Marlow maintains a brass compass collection. [[evidence/ada-interview]]\n',
                                   splits: [],
                                   extracts: [],
                                   temporal: false,
                                 })
-                              : echoDraft
+                              : exactDraft
                                 ? JSON.stringify({
-                                    body: currentBody(user).replace(/^\n(?=#)/, ''),
+                                    body: currentBody(user),
                                     splits: [],
                                     extracts: [],
                                     temporal: false,
                                   })
-                                : JSON.stringify({
-                                    body:
-                                      '# Ada Marlow\n\n## Details\n\n' +
-                                      (drop
-                                        ? ''
-                                        : '<!-- akno:item itm_ada v=2 supports=aaaaaaaaaaaa@bbbbbbbbbbbb@cccccccccccc@extracted level=1 kind=claim subject=unresolved source-role=user reports=0 commitment=asserted disposition=active polarity=affirmed basis=self_attested -->\n') +
-                                      `Ada Marlow lives at ${changeNumber ? '112' : '111'} Example Street.\n`,
-                                  });
+                                : echoDraft
+                                  ? JSON.stringify({
+                                      body: currentBody(user).replace(/^\n(?=#)/, ''),
+                                      splits: [],
+                                      extracts: [],
+                                      temporal: false,
+                                    })
+                                  : JSON.stringify({
+                                      body:
+                                        '# Ada Marlow\n\n## Details\n\n' +
+                                        (drop
+                                          ? ''
+                                          : '<!-- akno:item itm_ada v=2 supports=aaaaaaaaaaaa@bbbbbbbbbbbb@cccccccccccc@extracted level=1 kind=claim subject=unresolved source-role=user reports=0 commitment=asserted disposition=active polarity=affirmed basis=self_attested -->\n') +
+                                        `Ada Marlow lives at ${changeNumber ? '112' : '111'} Example Street.\n`,
+                                    });
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ choices: [{ message: { content } }] }));
     });
@@ -3309,6 +3366,9 @@ async function startStub(): Promise<typeof server> {
     },
     loseMarker: (value) => {
       drop = value;
+    },
+    hygieneDraft: (value) => {
+      hygieneDraft = value;
     },
     changeNumber: (value) => {
       changeNumber = value;

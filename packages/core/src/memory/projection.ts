@@ -148,6 +148,46 @@ export function replaceManagedMemoryEntries(
   return { indexed, relations, issues };
 }
 
+export interface ManagedMemoryProjectionHealth {
+  /** The projection was built by another projection version than this build reads. */
+  stale: boolean;
+  /** Markers whose block could not be projected: no valid payload, a malformed marker, or a repeat. */
+  invalidItems: number;
+  invalidPages: number;
+  /** Memory ids projected from more than one page. */
+  duplicateIds: number;
+  /** Projected items whose payload line no longer falls inside an indexed chunk. */
+  unplacedItems: number;
+}
+
+/**
+ * Content-free counts behind the `degraded` flag of {@link managedMemoryProjectionForView}, for
+ * diagnostics. Keep the two conditions identical: doctor must warn exactly when recall degrades.
+ */
+export function managedMemoryProjectionHealth(store: Store): ManagedMemoryProjectionHealth {
+  const count = (sql: string): number => (store.db.prepare(sql).get() as { c: number }).c;
+  return {
+    stale:
+      store.meta('managed_memory_projection_version') !== MANAGED_MEMORY_PROJECTION_VERSION ||
+      store.meta('prose_projection_version') !== PROSE_PROJECTION_VERSION,
+    invalidItems: count('SELECT count(*) AS c FROM managed_memory_projection_issues'),
+    invalidPages: count('SELECT count(DISTINCT source_page) AS c FROM managed_memory_projection_issues'),
+    duplicateIds: count(
+      `SELECT count(*) AS c FROM (
+         SELECT memory_id FROM managed_memory_entries GROUP BY memory_id HAVING count(*) > 1
+       )`,
+    ),
+    unplacedItems: count(
+      `SELECT count(*) AS c FROM managed_memory_entries m
+        WHERE NOT EXISTS (
+          SELECT 1 FROM chunks c
+           WHERE c.page_id = m.source_page AND c.document_id IS NULL
+             AND m.payload_line BETWEEN c.line_start AND c.line_end
+        )`,
+    ),
+  };
+}
+
 /**
  * Partition chunks before search. Managed blocks are isolated by the chunker; ordinary authored
  * chunks and documents stay eligible in every view. A malformed or duplicate item is contextual
