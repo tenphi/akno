@@ -1,5 +1,14 @@
 # @tenphi/akno
 
+## 0.22.2
+
+### Patch Changes
+
+- Updated dependencies [[`dc7adb2`](https://github.com/tenphi/akno/commit/dc7adb21a48cf27e8cadde8e4a8e66e304455914)]:
+  - @tenphi/akno-core@0.22.2
+  - @tenphi/akno-client@0.22.2
+  - @tenphi/akno-protocol@0.22.2
+
 ## 0.22.1
 
 ### Patch Changes
