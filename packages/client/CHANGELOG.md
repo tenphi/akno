@@ -1,5 +1,12 @@
 # @tenphi/akno-client
 
+## 0.22.3
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @tenphi/akno-protocol@0.22.3
+
 ## 0.22.2
 
 ### Patch Changes
