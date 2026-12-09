@@ -1,5 +1,14 @@
 # @tenphi/akno
 
+## 0.22.3
+
+### Patch Changes
+
+- Updated dependencies [[`4fc3316`](https://github.com/tenphi/akno/commit/4fc33163578d0365f830b1a10a8f2a82bdbb61c9)]:
+  - @tenphi/akno-core@0.22.3
+  - @tenphi/akno-client@0.22.3
+  - @tenphi/akno-protocol@0.22.3
+
 ## 0.22.2
 
 ### Patch Changes
