@@ -224,7 +224,9 @@ const HYGIENE_SYSTEM = `You are a conservative Markdown page hygienist. Reply wi
 You may fix formatting, Markdown, grammar, awkward language and minor local organization. Preserve
 the page's meaning and semantically equivalent top-level structure. Do not add facts. Do not remove
 anything except exact duplicates. Keep every <!-- akno:item ... --> marker immediately before the
-knowledge it identifies. Do not add frontmatter.`;
+knowledge it identifies. The marker and the single line directly after it are retained memory, not prose:
+copy both byte for byte, with no line between them, including any bold status label such as
+"**Reported by ...:**". Do not add frontmatter.`;
 
 export const HYGIENE_SCHEMA = z.object({ body: z.string() });
 
@@ -247,7 +249,9 @@ prices, measurements, descriptions, access instructions and practical guidance. 
 sentence punctuation may change, but no value may disappear. Use ## Unresolved only when the supplied
 conflict list contains a real unresolved conflict; do not manufacture one from compatible access rules
 or descriptions of different areas. Do not choose a side without evidence. Keep every
-<!-- akno:item ... --> marker exactly once, immediately before the knowledge it identifies. The
+<!-- akno:item ... --> marker exactly once, immediately before the knowledge it identifies. The marker and
+the single line directly after it are retained memory: you may move the pair, but copy both byte for byte,
+with no line between them, including any bold status label. The
 canonical page remains at its current slug. Suggest splits only for genuinely oversized, coherent
 sections. Child suffixes are one lowercase hyphenated path segment. Do not add frontmatter.
 
@@ -2068,6 +2072,15 @@ function guardRewrite(input: {
   if (beforeItems.size !== afterItems.size || [...beforeItems].some((id) => !afterItems.has(id))) {
     issues.push('stable item markers were lost, duplicated or changed');
   }
+  if (
+    changedManagedMemoryBlocks(input.before, [
+      input.after,
+      ...input.splits.map((split) => split.body),
+      ...input.extractions.map((extraction) => extractionPageBody(extraction, input.pageSlug)),
+    ])
+  ) {
+    issues.push('a managed memory marker or the payload line after it was rewritten or detached');
+  }
   const missingValues = missingNumericValues(input.before, combined);
   if (missingValues.length > 0) {
     const shown = missingValues.slice(0, 12).map((value) => JSON.stringify(value));
@@ -2475,6 +2488,27 @@ function pageForSlug(ctx: AknoContext, slug: string): PageRow | null {
       )
       .get(slug) as PageRow | undefined) ?? null
   );
+}
+
+/**
+ * A managed memory block is the marker plus the line directly after it, and the index reads exactly
+ * that pair: the payload must carry the visible status label its marker implies, or the item drops
+ * out of answers and every recall reports `partial_memory_index`. Retention verified those bytes, so a
+ * rewrite may move the pair but not edit or split it. Comparing marker ids alone let hygiene strip
+ * "**Reported by ...:**" labels and reword retained text while still passing.
+ */
+function changedManagedMemoryBlocks(before: string, afterDocuments: string[]): boolean {
+  const kept = new Set(afterDocuments.flatMap(managedMemoryBlocks));
+  return managedMemoryBlocks(before).some((block) => !kept.has(block));
+}
+
+function managedMemoryBlocks(text: string): string[] {
+  const lines = text.split('\n').map((line) => line.trim());
+  const blocks: string[] = [];
+  lines.forEach((line, index) => {
+    if (AKNO_ITEM.test(line)) blocks.push(`${line}\n${lines[index + 1] ?? ''}`);
+  });
+  return blocks;
 }
 
 function itemIds(text: string): Set<string> {

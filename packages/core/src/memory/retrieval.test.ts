@@ -226,6 +226,33 @@ describe('intent-aware retained-memory retrieval', () => {
     expect(pageMemory(result)).toEqual({ status: 'unavailable', id: 'mem_bad', answer_eligible: false });
   });
 
+  it('reports an unlabelled report payload in doctor until its line is restored', async () => {
+    const file = path.join(root, 'memory/invented.md');
+    const labelled = fs.readFileSync(file, 'utf8');
+    const label = '- **Reported by Bo Winters:** ';
+    expect(labelled).toContain(label);
+    // The shape a whole-page rewrite left behind: marker intact, status label gone from its line.
+    fs.writeFileSync(file, labelled.replace(label, ''));
+    await memory.index({ verify: true, structuralOnly: true });
+
+    const query = { query: 'lantern warranty', expand: false, graph: false, rerank: false } as const;
+    expect((await memory.recall(query)).degraded).toContain('partial_memory_index');
+    const warnings = (await memory.doctor({ probeModels: false })).warnings;
+    expect(warnings.filter((warning) => warning.includes('partial_memory_index'))).toEqual([
+      expect.stringMatching(/^1 retained memory item on 1 page has no valid line after its marker/),
+    ]);
+
+    fs.writeFileSync(file, labelled);
+    await memory.index({ verify: true, structuralOnly: true });
+
+    expect((await memory.recall(query)).degraded ?? []).not.toContain('partial_memory_index');
+    expect(
+      (await memory.doctor({ probeModels: false })).warnings.some((warning) =>
+        warning.includes('partial_memory_index'),
+      ),
+    ).toBe(false);
+  });
+
   it('fails every same-page copy of a duplicate memory id closed', async () => {
     const duplicate = marker('mem_duplicate');
     write(

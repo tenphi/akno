@@ -10,6 +10,7 @@ import { generativeModelIds, providerApiReport, type ProviderApiResolution } fro
 import { probeAnswerModel, type AnswerCapabilityCheck, type AnswerCapabilityProbe } from './ops/answer.ts';
 import { effectiveRule } from './rules/compile.ts';
 import { pageDeclarations } from './maintenance/path-policy.ts';
+import { managedMemoryProjectionHealth } from './memory/projection.ts';
 import { resolveRememberFallback, type RememberFallbackResolution } from './write/remember-fallback.ts';
 import {
   quarantineDetails,
@@ -388,6 +389,33 @@ export async function doctor(ctx: AknoContext, options: DoctorOptions = {}): Pro
     );
   }
   if (extraction.note) warnings.push(extraction.note);
+  // Any one of these makes every recall and graph result `partial_memory_index`, so an agent can no
+  // longer say "not recorded" about anything. Without a warning here the service looked healthy while
+  // each answer reported itself degraded.
+  const memoryProjection = managedMemoryProjectionHealth(ctx.store);
+  if (memoryProjection.invalidItems > 0) {
+    const items = memoryProjection.invalidItems;
+    const pages = memoryProjection.invalidPages;
+    warnings.push(
+      `${items} retained memory item${items === 1 ? '' : 's'} on ${pages} page${pages === 1 ? '' : 's'} ` +
+        `${items === 1 ? 'has' : 'have'} no valid line after ${items === 1 ? 'its' : 'their'} marker, so ` +
+        `${items === 1 ? 'it stays' : 'they stay'} out of answers and every recall reports partial_memory_index. ` +
+        'The line directly after each marker must be the retained text with the status label the marker implies; ' +
+        'restore it or forget the item.',
+    );
+  }
+  if (memoryProjection.duplicateIds > 0) {
+    warnings.push(
+      `${memoryProjection.duplicateIds} retained memory id${memoryProjection.duplicateIds === 1 ? ' appears' : 's appear'} ` +
+        'on more than one page, so every recall reports partial_memory_index. Keep one copy of each.',
+    );
+  }
+  if (memoryProjection.stale || memoryProjection.unplacedItems > 0) {
+    warnings.push(
+      'the retained memory projection is out of step with the index, so every recall reports ' +
+        'partial_memory_index. Run `akno index` to rebuild it.',
+    );
+  }
   if (counts.brokenLinks > 0) {
     warnings.push(`${counts.brokenLinks} wikilinks point at pages that do not exist.`);
   }
