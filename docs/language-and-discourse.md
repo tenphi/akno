@@ -143,6 +143,12 @@ source fences, and an explicit following qualification referring back across a p
 and speaker scope continues across blank lines until the next heading. Sibling headings end their enclosing
 scope; nested headings retain it.
 
+Each list item and table row is its own block, as in CommonMark and GitHub tables. A qualifier inside an
+item covers that item and its nested items; one inside a table row covers that row. Neither reaches its
+siblings, so one hedged entry no longer qualifies a whole ledger or table. A heading, a lead-in paragraph
+or a table header still frames every item or row beneath it, and each entry's frame holds only that
+context and the entry itself, so a long list or table stays within the frame limit.
+
 ATX headings retain their scope with up to three leading spaces, tab separators, and optional closing
 hashes. Empty sibling headings also end the preceding scope. The same heading recognition is used when
 finding paragraph boundaries, so an indented qualifier cannot be dropped while admitting its paragraph as

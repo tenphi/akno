@@ -3,7 +3,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { parseFrontmatter } from './frontmatter.ts';
 import { sha256 } from '../store/ids.ts';
 
-export const PROSE_PROJECTION_VERSION = 'prose-v7-reflection';
+export const PROSE_PROJECTION_VERSION = 'prose-v8-list-items';
 type Meaning = Pick<ProseQualification, 'view' | 'reason'>;
 const FACTUAL: Meaning = { view: 'factual', reason: 'asserted' };
 const CONDITIONAL =
@@ -31,6 +31,14 @@ interface ListHeadingScope {
   content: string[];
   lastParagraph: number[];
 }
+interface ListItem {
+  start: number;
+  end: number;
+  heading: boolean;
+  paragraph: SyntaxNode | null;
+}
+const LIST_ITEM_START = /^(?:[ \t]*>)*[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
+const TABLE_DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 
 function expandTabs(text: string): string {
   let column = 0;
@@ -44,12 +52,10 @@ function expandTabs(text: string): string {
 }
 
 /** CommonMark determines item boundaries: only paragraphs admit lazy continuation. */
-function listHeadingScopes(lines: string[], first: number): Map<number, ListHeadingScope> {
-  const scopes = new Map<number, ListHeadingScope>();
-  if (!lines.some((line) => /^(?:[ \t]+| {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+)#{1,6}(?:[ \t]|$)/.test(line)))
-    return scopes;
+function listItems(lines: string[], first: number): ListItem[] {
+  if (!lines.some((line, i) => i >= first && LIST_ITEM_START.test(line))) return [];
   const root = fromMarkdown(lines.map((line, i) => (i < first ? '' : line)).join('\n'));
-  const items: { start: number; end: number; heading: boolean; paragraph: SyntaxNode | null }[] = [];
+  const items: ListItem[] = [];
   const pending: { node: SyntaxNode; parents: typeof items }[] = [{ node: root, parents: [] }];
   while (pending.length) {
     const { node, parents } = pending.pop()!;
@@ -68,6 +74,11 @@ function listHeadingScopes(lines: string[], first: number): Map<number, ListHead
     if (node.type === 'paragraph') for (const owner of owners) owner.paragraph = node;
     for (const child of [...(node.children ?? [])].reverse()) pending.push({ node: child, parents: owners });
   }
+  return items;
+}
+
+function listHeadingScopes(lines: string[], items: ListItem[]): Map<number, ListHeadingScope> {
+  const scopes = new Map<number, ListHeadingScope>();
   for (const item of items) {
     if (scopes.has(item.start)) continue;
     const text = expandTabs(lines[item.start]!);
@@ -183,10 +194,21 @@ function projectProse(
   const content = fileLines.join('\n');
   const first = parseFrontmatter(content).bodyLine - 1;
   const hash = sha256(content);
-  const listScopes = listHeadingScopes(fileLines, first);
+  const items = listItems(fileLines, first);
+  const listScopes = listHeadingScopes(fileLines, items);
+  // Each list item is its own block. Items are found parent first, so a nested item records its own end.
+  const itemStarts = new Set(items.map((item) => item.start));
+  const itemEnd: number[] = [];
+  for (const item of items) for (let line = item.start; line < item.end; line++) itemEnd[line] = item.end;
   const result = new Map<number, ProseQualification>();
   const headings: { depth: number; index: number; meaning: Meaning }[] = [];
   let carried: { index: number; meaning: Meaning } | null = null;
+  // A conditional or speaker inside a list item carries only to the rest of that item and its nested items.
+  const itemCarries: { index: number; meaning: Meaning; until: number }[] = [];
+  const carry = (at: number) => {
+    while (itemCarries.length && itemCarries.at(-1)!.until <= at) itemCarries.pop();
+    return itemCarries.at(-1) ?? carried;
+  };
   let source = sourceScope;
   let commentStart: number | null = null;
   let fenced: { char: string; length: number; start: number } | null = null;
@@ -272,12 +294,16 @@ function projectProse(
         previousParagraph = [];
         continue;
       }
+      const carriedHere = carry(i);
       const outer = source
         ? { view: 'reports' as const, reason: 'quotation' as const }
         : ([...headings].reverse().find((entry) => entry.meaning.view !== 'factual')?.meaning ??
           inherited ??
-          carried?.meaning);
-      const outerFrame = [...headings.map((entry) => entry.index), ...(carried ? [carried.index] : [])];
+          carriedHere?.meaning);
+      const outerFrame = [
+        ...headings.map((entry) => entry.index),
+        ...(carriedHere ? [carriedHere.index] : []),
+      ];
       // The leading blank prevents list content from being mistaken for document frontmatter.
       for (const [line, qualification] of projectProse(
         ['', ...listScope.content],
@@ -301,13 +327,16 @@ function projectProse(
       i += listScope.content.length;
       continue;
     }
-    const setext = /^\s{0,3}(=+|-+)\s*$/.exec(fileLines[i + 1] ?? '');
+    // A list item without a heading node cannot open a heading, and an item marker cannot underline one.
+    const setext =
+      itemStarts.has(i) || itemStarts.has(i + 1) ? null : /^\s{0,3}(=+|-+)\s*$/.exec(fileLines[i + 1] ?? '');
     const heading =
       ATX_HEADING.exec(text) ?? (setext ? ['', setext[1]![0] === '=' ? '#' : '##', text] : null);
     if (heading) {
       while (headings.length && headings.at(-1)!.depth >= heading[1]!.length) headings.pop();
       headings.push({ depth: heading[1]!.length, index: i, meaning: meaning(heading[2] ?? '', true) });
       carried = null;
+      itemCarries.length = 0;
       previousParagraph = [];
       // Headings supply context; by themselves they establish no proposition.
       qualify(setext ? [i, i + 1] : [i], { view: 'discussion', reason: 'heading' }, [i]);
@@ -318,7 +347,7 @@ function projectProse(
     while (
       i < fileLines.length &&
       fileLines[i]!.trim() &&
-      (i === start || !listScopes.has(i)) &&
+      (i === start || (!listScopes.has(i) && !itemStarts.has(i))) &&
       !ATX_HEADING.test(fileLines[i]!) &&
       !/^\s*(?:<!--|`{3,}|~{3,})/.test(fileLines[i]!)
     )
@@ -328,6 +357,34 @@ function projectProse(
       continue;
     }
     const indexes = Array.from({ length: i - start }, (_, j) => start + j);
+    // A table row is its own record: the header frames every row, and one row's wording stays in that row.
+    if (
+      indexes.length > 2 &&
+      fileLines[start]!.includes('|') &&
+      fileLines[start + 1]!.includes('|') &&
+      TABLE_DELIMITER.test(fileLines[start + 1]!)
+    ) {
+      const carriedHere = carry(start);
+      const header = [start, start + 1];
+      const headerMeaning = meaning(fileLines[start]!);
+      const outer = source
+        ? { view: 'reports' as const, reason: 'quotation' as const }
+        : ([...headings].reverse().find((entry) => entry.meaning.view !== 'factual')?.meaning ??
+          inherited ??
+          carriedHere?.meaning ??
+          (headerMeaning.view === 'factual' ? undefined : headerMeaning));
+      const frame = [
+        ...headings.map((entry) => entry.index),
+        ...(carriedHere ? [carriedHere.index] : []),
+        ...header,
+      ];
+      for (const unit of [header, ...indexes.slice(2).map((row) => [row])]) {
+        const selected = outer ?? meaning(fileLines[unit[0]!]!);
+        qualify(unit, selected, selected.view === 'factual' ? [] : [...frame, ...unit]);
+      }
+      previousParagraph = indexes;
+      continue;
+    }
     const explicit = indexes.map((index) => ({ index, meaning: meaning(fileLines[index]!) }));
     const scoped = [...headings].reverse().find((entry) => entry.meaning.view !== 'factual');
     // One later qualifier can reverse an earlier sentence within the same paragraph.
@@ -335,15 +392,18 @@ function projectProse(
       explicit.find((entry) => entry.meaning.reason === 'conditional') ??
       explicit.find((entry) => entry.meaning.reason === 'rejected') ??
       explicit.find((entry) => entry.meaning.view !== 'factual');
-    if (decisive?.meaning.reason === 'conditional' || decisive?.meaning.reason === 'speaker')
-      carried = decisive;
+    if (decisive?.meaning.reason === 'conditional' || decisive?.meaning.reason === 'speaker') {
+      if (itemEnd[start] === undefined) carried = decisive;
+      else itemCarries.push({ ...decisive, until: itemEnd[start]! });
+    }
+    const carriedHere = carry(start);
     const selected = source
       ? { view: 'reports' as const, reason: 'quotation' as const }
-      : (scoped?.meaning ?? inherited ?? carried?.meaning ?? decisive?.meaning ?? FACTUAL);
+      : (scoped?.meaning ?? inherited ?? carriedHere?.meaning ?? decisive?.meaning ?? FACTUAL);
     const context =
       selected.view === 'factual'
         ? []
-        : [...headings.map((entry) => entry.index), ...(carried ? [carried.index] : []), ...indexes];
+        : [...headings.map((entry) => entry.index), ...(carriedHere ? [carriedHere.index] : []), ...indexes];
     // A following correction/qualification can refer back across a paragraph break.
     // Keep both paragraphs in the deciding frame instead of making the first look independent.
     if (

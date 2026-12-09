@@ -338,6 +338,106 @@ describe('ordinary Markdown discourse', () => {
     expect(q.get(5)?.answer_eligible).toBe(true);
   });
 
+  it('qualifies each item of a tight list on its own, so one hedge neither spreads nor exhausts the frame', () => {
+    const lines = [
+      '# Timeline',
+      '',
+      '## 2031',
+      ...Array.from(
+        { length: 14 },
+        (_, i) =>
+          `- **2031-04-${String(14 - i).padStart(2, '0')}** | Ada Marlow paid Vulpine Mutual invoice ${14 - i}.`,
+      ),
+    ];
+    lines[6] = '- **2031-04-11** | Ada Marlow might renew coverage with Vulpine Mutual.';
+    const q = proseQualifications(lines);
+    expect([...q.values()].some((entry) => entry.status === 'unresolved')).toBe(false);
+    expect(q.get(7)).toMatchObject({
+      status: 'qualified',
+      view: 'discussion',
+      reason: 'tentative',
+      frame: [
+        { n: 1, text: '# Timeline' },
+        { n: 3, text: '## 2031' },
+        { n: 7, text: lines[6] },
+      ],
+    });
+    for (const n of [4, 5, 6, 8, 17])
+      expect(q.get(n)).toMatchObject({ view: 'factual', answer_eligible: true, frame: [] });
+  });
+
+  it('scopes a conditional inside a list item to that item and its nested items', () => {
+    const q = proseQualifications([
+      '- If Ada Marlow moves to Blackwater Bay:',
+      '  - she sells the Zephyr QX-100.',
+      '- Bo Winters renewed coverage with Vulpine Mutual.',
+      '',
+      '- Ada Marlow repaired the gate.',
+      '',
+      'The case is silver.',
+    ]);
+    expect(q.get(1)).toMatchObject({ view: 'discussion', reason: 'conditional' });
+    expect(q.get(2)).toMatchObject({ view: 'discussion', reason: 'conditional', answer_eligible: false });
+    expect(q.get(2)?.frame.map((entry) => entry.n)).toEqual([1, 2]);
+    for (const n of [3, 5, 7]) expect(q.get(n)).toMatchObject({ view: 'factual', answer_eligible: true });
+  });
+
+  it('keeps a lead-in conditional paragraph over the list it introduces', () => {
+    const q = proseQualifications([
+      'If the merger closes:',
+      '- Ada Marlow moves to Blackwater Bay.',
+      '- Bo Winters joins Vulpine Mutual.',
+    ]);
+    for (const n of [2, 3]) {
+      expect(q.get(n)).toMatchObject({ status: 'qualified', view: 'discussion', reason: 'conditional' });
+      expect(q.get(n)?.frame.map((entry) => entry.n)).toEqual([1, n]);
+    }
+  });
+
+  it('does not read an empty sibling list item as a setext underline', () => {
+    const q = proseQualifications([
+      '- Ada Marlow renewed coverage with Vulpine Mutual.',
+      '- ',
+      '- Bo Winters asked if the gate was repaired.',
+      '- ',
+      '### Repairs',
+      '',
+      '- The gate was repaired.',
+    ]);
+    expect(q.get(1)).toMatchObject({ view: 'factual', answer_eligible: true });
+    expect(q.get(3)).toMatchObject({ view: 'discussion', reason: 'conditional' });
+    expect(q.get(7)).toMatchObject({ view: 'factual', answer_eligible: true });
+  });
+
+  it('qualifies each table row on its own, framed by the table header', () => {
+    const rows = Array.from(
+      { length: 14 },
+      (_, i) => `| 2031-04-${String(14 - i).padStart(2, '0')} | Ada Marlow paid invoice ${14 - i}. |`,
+    );
+    rows[2] = '| 2031-04-12 | Ada Marlow might renew coverage with Vulpine Mutual. |';
+    const lines = ['## Payments', '', '| Date | Event |', '| --- | --- |', ...rows];
+    const q = proseQualifications(lines);
+    expect([...q.values()].some((entry) => entry.status === 'unresolved')).toBe(false);
+    expect(q.get(7)).toMatchObject({ status: 'qualified', view: 'discussion', reason: 'tentative' });
+    expect(q.get(7)?.frame.map((entry) => entry.n)).toEqual([1, 3, 4, 7]);
+    for (const n of [3, 5, 6, 8, 18])
+      expect(q.get(n)).toMatchObject({ view: 'factual', answer_eligible: true });
+  });
+
+  it('keeps a heading scope over every row of a long table without exhausting the frame', () => {
+    const q = proseQualifications([
+      '## Hypothesis',
+      '',
+      '| Part | Colour |',
+      '| --- | --- |',
+      ...Array.from({ length: 14 }, (_, i) => `| Zephyr QX-${100 + i} case | silver |`),
+    ]);
+    for (const n of [3, 5, 18]) {
+      expect(q.get(n)).toMatchObject({ status: 'qualified', view: 'discussion', answer_eligible: false });
+    }
+    expect(q.get(18)?.frame.map((entry) => entry.n)).toEqual([1, 3, 4, 18]);
+  });
+
   it('keeps oversized frames inspectable but unresolved, never truncating them into facts', () => {
     const lines = [
       '## Hypothesis',
