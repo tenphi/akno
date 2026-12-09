@@ -381,6 +381,30 @@ describe('language and ordinary prose through production operations', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe(edited);
   });
 
+  it('reads a long event list with one hedged row without unresolved discourse', async () => {
+    const rows = Array.from(
+      { length: 14 },
+      (_, i) =>
+        `- **2031-04-${String(14 - i).padStart(2, '0')}** | Ada Marlow paid Vulpine Mutual invoice ${14 - i}.`,
+    );
+    rows[3] = '- **2031-04-11** | Ada Marlow might renew coverage with Vulpine Mutual.';
+    fs.writeFileSync(path.join(root, 'memory/ledger.md'), ['# Ledger', '', '## 2031', ...rows].join('\n'));
+    memory = await start();
+    await memory.index({ structuralOnly: true });
+    const result = await memory.read({ slug: 'memory/ledger' });
+    expect(result.status).toBe('ok');
+    expect(result.degraded).toBeUndefined();
+    const lines = result.page?.lines ?? [];
+    expect(lines.find((line) => line.n === 7)?.prose).toMatchObject({
+      view: 'discussion',
+      status: 'qualified',
+    });
+    expect(lines.find((line) => line.n === 8)?.prose).toMatchObject({
+      view: 'factual',
+      answer_eligible: true,
+    });
+  });
+
   it('reports unresolved oversized discourse as degradation while retaining the original text', async () => {
     const content = ['# Scenario', ...Array.from({ length: 14 }, () => claim)].join('\n');
     fs.writeFileSync(path.join(root, 'memory/equipment.md'), content);
